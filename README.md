@@ -51,3 +51,11 @@ les employés du magasin candidatent, un gérant approuve et le shift est attrib
 ## Tests
 
 `../kintai-app/vendor/bin/phpunit` depuis ce dossier (`KINTAI_APP_PATH` pour un autre emplacement du noyau).
+
+## Analyse statique
+
+PHPStan niveau 6, sans baseline (`phpstan.neon`). Le bundle n'a pas de `vendor` : on utilise le binaire de l'application hôte (larastan inclus). Depuis la racine du bundle :
+
+```
+KINTAI_APP_PATH=D:/audri/Xamp/htdocs/kintai-app ../kintai-app/vendor/bin/phpstan analyse -c phpstan.neon --no-progress --memory-limit=1G
+```
