@@ -7,12 +7,13 @@ namespace Kintai\Bundles\ShiftClaim\Tests;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Kintai\Bundles\ShiftClaim\TypeCandidature;
+use Kintai\Contract\Demandes\ClotureRefusee;
 use Kintai\Contract\Demandes\DemandeVue;
 use Kintai\Contract\Demandes\Statut;
 
 /**
  * `apresChangement` : miroir de la candidature et attribution du shift à l'approbation (créer ou réassigner par le service
- * du noyau), une seule candidature par ouvert (concurrence), notifications des perdants, événement après le commit.
+ * du noyau), une seule candidature par ouvert (concurrence), refus des perdantes par `ClotureDemandes`, événement après le commit.
  */
 final class AttributionTest extends TestCase
 {
@@ -117,6 +118,8 @@ final class AttributionTest extends TestCase
         $this->soumettre(2, 11, $ouvert);
 
         $this->approuver(1, 10, $ouvert);
+        // Course : la seconde approbation a lu la candidature avant son refus automatique (le moteur l'aurait sinon écartée).
+        DB::table('shift_claim_candidatures')->where('demande_id', 2)->update(['statut' => 'en_attente']);
 
         try {
             $this->approuver(2, 11, $ouvert);
@@ -142,7 +145,7 @@ final class AttributionTest extends TestCase
         $this->approuver(1, 10, $ouvert);
     }
 
-    public function test_les_autres_candidats_en_attente_sont_notifies_que_le_shift_est_pourvu(): void
+    public function test_les_autres_candidatures_du_meme_ouvert_sont_refusees_par_le_service_du_noyau(): void
     {
         $ouvert = $this->ouvert();
         $this->soumettre(1, 10, $ouvert);
@@ -150,10 +153,65 @@ final class AttributionTest extends TestCase
 
         $this->approuver(1, 10, $ouvert);
 
-        $this->assertCount(1, $this->notificateur->envois);
-        $this->assertSame([11], $this->notificateur->envois[0]['destinataires']);
-        $this->assertSame('shift-claim:ouvert', $this->notificateur->envois[0]['type']);
-        $this->assertSame('shift_claim.notif_filled', $this->notificateur->envois[0]['titre']);
+        $this->assertCount(1, $this->cloture->appels);
+        $appel = $this->cloture->appels[0];
+        $this->assertSame([self::GERANT, 'shift-claim.candidature', 'ouvert', $ouvert, 1], [$appel['acteur'], $appel['type'], $appel['cle'], $appel['valeur'], $appel['sauf']]);
+        $this->assertSame(__('shift_claim.auto_refusal'), $appel['commentaire']);
+        $this->assertSame('approuvee', DB::table('shift_claim_candidatures')->where('demande_id', 1)->value('statut'), 'la candidature retenue n\'est pas refusée');
+        $this->assertSame('refusee', DB::table('shift_claim_candidatures')->where('demande_id', 2)->value('statut'));
+        $this->assertCount(1, $this->evenements);
+    }
+
+    public function test_une_candidature_d_un_autre_ouvert_n_est_pas_touchee(): void
+    {
+        $ouvert = $this->ouvert();
+        $autre = $this->ouvert(['date_locale' => '2099-06-11', 'debut_utc' => '2099-06-11 09:00:00', 'fin_utc' => '2099-06-11 17:00:00']);
+        $this->soumettre(1, 10, $ouvert);
+        $this->soumettre(2, 11, $ouvert);
+        $this->soumettre(3, 11, $autre);
+
+        $this->approuver(1, 10, $ouvert);
+
+        $this->assertSame('en_attente', DB::table('shift_claim_candidatures')->where('demande_id', 3)->value('statut'));
+        $this->assertSame($ouvert, $this->cloture->appels[0]['valeur']);
+    }
+
+    public function test_un_refus_du_noyau_annule_l_attribution_au_lieu_de_la_laisser_a_moitie(): void
+    {
+        $ouvert = $this->ouvert();
+        $this->soumettre(1, 10, $ouvert);
+        $this->soumettre(2, 11, $ouvert);
+        $this->cloture->refus = new ClotureRefusee('Refus non autorisé.', true);
+
+        try {
+            DB::transaction(fn () => $this->approuver(1, 10, $ouvert));
+            $this->fail('Approbation acceptée.');
+        } catch (ValidationException $e) {
+            $this->assertSame(__('shift_claim.error_close_forbidden'), $e->errors()['action'][0]);
+        }
+
+        // La transaction (celle du moteur, ici simulée) est annulée : ouvert, candidatures et shift comme avant.
+        $this->assertSame('ouvert', $this->ouvertStatut($ouvert));
+        $this->assertSame('en_attente', DB::table('shift_claim_candidatures')->where('demande_id', 1)->value('statut'));
+        $this->assertSame('en_attente', DB::table('shift_claim_candidatures')->where('demande_id', 2)->value('statut'));
+        $this->assertSame(0, DB::table('shifts')->count());
+        $this->assertSame([], $this->evenements);
+    }
+
+    public function test_un_echec_technique_de_la_cloture_est_aussi_une_erreur_de_validation(): void
+    {
+        $ouvert = $this->ouvert();
+        $this->soumettre(1, 10, $ouvert);
+        $this->cloture->refus = new ClotureRefusee('Type de demande indisponible.');
+
+        try {
+            DB::transaction(fn () => $this->approuver(1, 10, $ouvert));
+            $this->fail('Approbation acceptée.');
+        } catch (ValidationException $e) {
+            $this->assertSame(__('shift_claim.error_close_failed'), $e->errors()['action'][0]);
+        }
+
+        $this->assertSame('ouvert', $this->ouvertStatut($ouvert));
     }
 
     public function test_approuver_un_ouvert_retire_est_refuse_sans_ecriture(): void

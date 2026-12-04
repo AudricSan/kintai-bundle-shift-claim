@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Validation\ValidationException;
 use Kintai\Contract\Demandes\Statut;
+use Kintai\Contract\Droits\DroitsMagasin;
 use Kintai\Contract\Evenements\ShiftOuvertClos;
 use Kintai\Contract\Notifications\Notificateur;
 use Throwable;
@@ -37,6 +38,12 @@ final class Ouverts
     private const NOTES_MAX = 500;
 
     private const CHEMIN = '/extensions/shift-claim/ouverts';
+
+    /** Droits par magasin du noyau (contrat, révision 6) : le bundle ne lit pas les rôles lui-même. */
+    private static function droits(): DroitsMagasin
+    {
+        return app(DroitsMagasin::class);
+    }
 
     public static function trouver(int $id, bool $verrou = false): ?object
     {
@@ -83,7 +90,7 @@ final class Ouverts
         $membres = DB::table('store_user')->where('store_id', $ligne['store_id'])->where('actif', true)->pluck('user_id')->map(intval(...))->all();
         $destinataires = array_values(array_filter(
             $membres,
-            fn (int $uid): bool => $uid !== $acteurId && $uid !== (int) ($ligne['titulaire_id'] ?? 0) && Droits::peut($uid, 'shift_claim.request', (int) $ligne['store_id']),
+            fn (int $uid): bool => $uid !== $acteurId && $uid !== (int) ($ligne['titulaire_id'] ?? 0) && self::droits()->peut($uid, 'shift_claim.request', (int) $ligne['store_id']),
         ));
 
         self::notifier($destinataires, 'shift_claim.notif_published', (object) $ligne);
@@ -102,7 +109,7 @@ final class Ouverts
     {
         $ouvert = self::trouver($ouvertId);
 
-        if ($ouvert === null || ! Droits::peut($acteurId, 'shift_claim.publish', (int) $ouvert->store_id)) {
+        if ($ouvert === null || ! self::droits()->peut($acteurId, 'shift_claim.publish', (int) $ouvert->store_id)) {
             throw new AuthorizationException;
         }
 
@@ -133,9 +140,9 @@ final class Ouverts
      */
     public static function visiblesPour(int $userId): array
     {
-        $publication = Droits::global($userId, 'shift_claim.publish')
-            ? DB::table('stores')->pluck('id')->map(intval(...))->all()
-            : Droits::magasins($userId, 'shift_claim.publish');
+        // `null` = droit sur toute l'organisation (tous les magasins), sinon la liste des magasins concernés.
+        $publication = self::droits()->magasinsPour($userId, 'shift_claim.publish')
+            ?? DB::table('stores')->pluck('id')->map(intval(...))->all();
         $affectes = DB::table('store_user')->where('user_id', $userId)->where('actif', true)->pluck('store_id')->map(intval(...))->all();
         $magasins = array_values(array_unique([...$affectes, ...$publication]));
 
@@ -176,8 +183,10 @@ final class Ouverts
     {
         $requete = DB::table('stores')->orderBy('nom');
 
-        if (! Droits::global($userId, 'shift_claim.publish')) {
-            $requete->whereIn('id', Droits::magasins($userId, 'shift_claim.publish'));
+        $perimetre = self::droits()->magasinsPour($userId, 'shift_claim.publish');
+
+        if ($perimetre !== null) {
+            $requete->whereIn('id', $perimetre);
         }
 
         return array_values(array_map(fn (object $s): object => (object) ['id' => (int) $s->id, 'nom' => (string) $s->nom], $requete->get(['id', 'nom'])->all()));
@@ -230,7 +239,7 @@ final class Ouverts
         $storeId = (int) ($donnees['store_id'] ?? 0);
 
         // Droit d'abord : un magasin hors périmètre n'apprend rien (ni existence, ni fuseau).
-        if ($storeId <= 0 || ! Droits::peut($acteurId, 'shift_claim.publish', $storeId)) {
+        if ($storeId <= 0 || ! self::droits()->peut($acteurId, 'shift_claim.publish', $storeId)) {
             throw new AuthorizationException;
         }
 
@@ -306,7 +315,7 @@ final class Ouverts
         $shift = DB::table('shifts')->where('id', $shiftId)->whereNull('deleted_at')->first();
 
         // Introuvable et hors périmètre : même message, un shift d'un autre magasin n'est pas révélé.
-        if ($shift === null || ! Droits::peut($acteurId, 'shift_claim.publish', (int) $shift->store_id)) {
+        if ($shift === null || ! self::droits()->peut($acteurId, 'shift_claim.publish', (int) $shift->store_id)) {
             throw ValidationException::withMessages(['shift_id' => __('shift_claim.error_shift_missing')]);
         }
 

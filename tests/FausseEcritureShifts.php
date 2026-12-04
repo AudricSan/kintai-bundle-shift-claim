@@ -62,6 +62,11 @@ final class FausseEcritureShifts implements EcritureShifts
         DB::table('shifts')->where('id', $shiftId)->update(['user_id' => $utilisateurId]);
     }
 
+    public function echanger(int $acteurId, int $shiftIdA, int $shiftIdB): void
+    {
+        throw new LogicException('Non utilisé par le bundle.');
+    }
+
     public function supprimer(int $acteurId, int $shiftId): void
     {
         throw new LogicException('Non utilisé par le bundle.');

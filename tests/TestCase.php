@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Translation\FileLoader;
 use Illuminate\Translation\Translator;
 use Illuminate\Validation\Factory as ValidationFactory;
+use Kintai\Contract\Demandes\ClotureDemandes;
+use Kintai\Contract\Droits\DroitsMagasin;
 use Kintai\Contract\Evenements\ShiftOuvertClos;
 use Kintai\Contract\Notifications\Notificateur;
 use Kintai\Contract\Shifts\EcritureShifts;
@@ -24,7 +26,7 @@ use PHPUnit\Framework\TestCase as BaseTestCase;
 /**
  * Mini-conteneur Illuminate : traducteur (langues du bundle), répartiteur d'événements et base SQLite en mémoire avec
  * les migrations du bundle, plus les tables du noyau que le bundle lit (`shifts`, `users`, `stores`, `store_user`,
- * `demande_evenements`, `role_assignments`, `role_permissions`), reproduites avec leurs colonnes réelles.
+ * `demande_evenements`), reproduites avec leurs colonnes réelles.
  * L'intégration complète (moteur, activation par organisation, journal) est vérifiée par un test d'activation dans l'application.
  */
 abstract class TestCase extends BaseTestCase
@@ -37,6 +39,10 @@ abstract class TestCase extends BaseTestCase
     protected FausseEcritureShifts $ecriture;
 
     protected FauxNotificateur $notificateur;
+
+    protected FauxDroitsMagasin $droitsMagasin;
+
+    protected FausseClotureDemandes $cloture;
 
     protected function setUp(): void
     {
@@ -69,6 +75,10 @@ abstract class TestCase extends BaseTestCase
         $this->notificateur = new FauxNotificateur;
         $conteneur->instance(EcritureShifts::class, $this->ecriture);
         $conteneur->instance(Notificateur::class, $this->notificateur);
+        $this->droitsMagasin = new FauxDroitsMagasin;
+        $this->cloture = new FausseClotureDemandes;
+        $conteneur->instance(DroitsMagasin::class, $this->droitsMagasin);
+        $conteneur->instance(ClotureDemandes::class, $this->cloture);
 
         Facade::clearResolvedInstances();
         Facade::setFacadeApplication($conteneur);
@@ -139,18 +149,6 @@ abstract class TestCase extends BaseTestCase
             $table->string('vers_statut', 20);
         });
 
-        Schema::create('role_assignments', function (Blueprint $table) {
-            $table->id();
-            $table->unsignedBigInteger('user_id');
-            $table->unsignedBigInteger('role_id');
-            $table->unsignedBigInteger('store_id')->nullable();
-        });
-
-        Schema::create('role_permissions', function (Blueprint $table) {
-            $table->unsignedBigInteger('role_id');
-            $table->string('cle');
-        });
-
         // Magasin 1 et 2, fuseau UTC : les horaires locaux des tests sont des instants UTC.
         DB::table('stores')->insert([['id' => 1, 'nom' => 'Magasin 1', 'fuseau' => 'UTC'], ['id' => 2, 'nom' => 'Magasin 2', 'fuseau' => 'UTC']]);
     }
@@ -160,12 +158,10 @@ abstract class TestCase extends BaseTestCase
         DB::table('store_user')->insert(['store_id' => $storeId, 'user_id' => $userId, 'actif' => $actif]);
     }
 
-    /** Donne une permission à l'utilisateur, sur un magasin (rôle limité) ou globalement (null). */
+    /** Donne une permission à l'utilisateur, sur un magasin (rôle limité) ou globalement (null), par le faux `DroitsMagasin`. */
     protected function donner(int $userId, string $cle, ?int $storeId): void
     {
-        $roleId = (int) DB::table('role_assignments')->max('id') + 1;
-        DB::table('role_assignments')->insert(['user_id' => $userId, 'role_id' => $roleId, 'store_id' => $storeId]);
-        DB::table('role_permissions')->insert(['role_id' => $roleId, 'cle' => $cle]);
+        $this->droitsMagasin->accorder($userId, [$cle], $storeId);
     }
 
     /** Crée un shift de 09h à 17h le jour donné et renvoie son identifiant. */

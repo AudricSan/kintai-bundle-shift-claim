@@ -1,6 +1,6 @@
 # kintai-bundle-shift-claim
 
-Bundle officiel **shifts ouverts** de Kintai (slug `shift-claim`, contrat révision 4) : un gérant publie un shift ouvert,
+Bundle officiel **shifts ouverts** de Kintai (slug `shift-claim`, contrat révision 6) : un gérant publie un shift ouvert,
 les employés du magasin candidatent, un gérant approuve et le shift est attribué.
 
 ## Fonctionnement
@@ -18,22 +18,28 @@ les employés du magasin candidatent, un gérant approuve et le shift est attrib
 - **Approbation** : l'attribution passe par `EcritureShifts` du noyau (`creer` pour un créneau libre, `reassigner` pour un shift
   cédé) : droits de l'approbateur (`shifts.create` ou `shifts.update`), chevauchement, absences, journal d'activité, webhook et
   `ShiftEnregistre` sont ceux du noyau. Le message du noyau (chevauchement...) s'affiche sur l'écran de la demande, et rien
-  n'est modifié. Puis `ShiftOuvertClos` est émis, après le commit de la transaction du moteur.
+  n'est modifié. Puis, toujours dans la transaction du moteur, les autres candidatures en attente du même ouvert sont
+  **refusées par le moteur** (`ClotureDemandes::clore`, type `shift-claim.candidature`, donnée `ouvert`) : historique et
+  notification de leurs auteurs sont ceux du noyau. Si le noyau refuse la clôture (l'approbateur ne peut pas refuser l'une de
+  ces demandes, par exemple parce qu'il en est l'auteur), l'approbation entière est annulée avec un message : jamais de shift
+  attribué avec des candidatures perdantes encore en attente. Enfin `ShiftOuvertClos` est émis, après le commit.
 - **Concurrence** : deux candidatures approuvées pour le même ouvert : une seule passe (ligne verrouillée puis passage
   `ouvert` -> `pourvu` conditionnel) ; la seconde est refusée avec un message clair et son statut ne change pas.
 - **Notifications** : approbateurs, candidat et événements de la demande = noyau ; l'ancien titulaire d'un shift cédé est prévenu
   de l'approbation (`DestinatairesSupplementaires`). Type `shift-claim:ouvert` (`Notificateur`, réglable dans les préférences) :
-  publication (membres du magasin pouvant candidater), retrait (candidats en attente), shift pourvu (autres candidats en attente).
+  publication (membres du magasin pouvant candidater) et retrait (candidats en attente). Les perdants d'un shift pourvu sont
+  prévenus par le refus du moteur.
 
 ## Limites connues
 
-- **Candidatures perdantes** : le bundle ne peut pas appeler le moteur ; quand un ouvert est pourvu ou retiré, les autres
-  candidatures restent « en attente » dans `/demandes` (leurs auteurs sont notifiés, une approbation échoue avec un message ;
-  le gérant les refuse, le candidat les annule).
+- **Retrait d'un ouvert** : les candidatures en attente restent « en attente » dans `/demandes` (leurs auteurs sont notifiés,
+  une approbation échoue avec un message ; le gérant les refuse, le candidat les annule). Seule l'approbation refuse les
+  perdantes automatiquement.
 - **Annulation d'une candidature approuvée** : le shift attribué reste en place (à corriger sur le planning).
 - **Pas de pré-remplissage** : `/demandes/creer` ne lit pas l'URL ; le candidat saisit le numéro du shift ouvert (affiché sur la page).
 - **Chevauchement** : contrôlé à l'approbation par le noyau, pas à la candidature.
-- **Droits par magasin** : lus dans `role_assignments`/`role_permissions` du noyau (même sémantique) ; couplage au schéma des rôles.
+- **Droits par magasin** : service `DroitsMagasin` du contrat (révision 6), résolu par le conteneur ; le bundle ne lit plus les
+  rôles du noyau.
 - Non porté : API REST, formulaire de shift du noyau (`shiftFormSections`, boutons sur la grille), widget et statistiques,
   journal/webhook propres aux publications et retraits, publication en masse, reprise de l'ancienne table `shift_claims`.
 

@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Validation\ValidationException;
 use Kintai\Contract\Demandes\Champ;
+use Kintai\Contract\Demandes\ClotureDemandes;
+use Kintai\Contract\Demandes\ClotureRefusee;
 use Kintai\Contract\Demandes\DemandeVue;
 use Kintai\Contract\Demandes\DestinatairesSupplementaires;
 use Kintai\Contract\Demandes\DonneesInvalides;
@@ -21,12 +23,16 @@ use Kintai\Contract\Shifts\EcritureShifts;
  * Candidature à un shift ouvert : une demande du moteur du noyau (statuts, approbateurs, historique, notifications, écrans
  * `/demandes`, annulation par le demandeur). Le bundle tient sa table `shift_claim_candidatures` et, à l'approbation,
  * attribue le shift : création (créneau libre) ou réassignation (shift cédé) par `EcritureShifts`, avec les droits, le
- * chevauchement, les absences et le journal d'activité du noyau. Puis `ShiftOuvertClos` est émis, après le commit.
+ * chevauchement, les absences et le journal d'activité du noyau. Les autres candidatures du même ouvert sont alors refusées par le moteur (`ClotureDemandes`). Puis `ShiftOuvertClos` est émis,
+ * après le commit.
  */
 final class TypeCandidature implements DestinatairesSupplementaires, TypeDeDemande
 {
     /** Plafond d'un identifiant : le maximum par défaut d'un champ entier (1000) rejetterait les vrais identifiants. */
     private const ID_MAX = 2147483647;
+
+    /** Identifiant du type dans le moteur : `<slug du bundle>.<clé du type>`. */
+    private const TYPE_ID = 'shift-claim.candidature';
 
     public function cle(): string
     {
@@ -211,14 +217,41 @@ final class TypeCandidature implements DestinatairesSupplementaires, TypeDeDeman
         DB::table(Ouverts::TABLE)->where('id', $ouvertId)->update(['shift_id' => $shiftId]);
         DB::table(Ouverts::CANDIDATURES)->where('demande_id', $demande->id)->update(['statut' => Statut::Approuvee->value]);
 
-        $perdants = Ouverts::candidatsEnAttente($ouvertId, $demande->id);
+        // Les autres candidatures du même ouvert sont refusées par le moteur (historique et notification de leurs auteurs
+        // compris), AVANT d'enregistrer l'événement post-commit : un échec ici annule toute l'approbation (voir `clore()`).
+        $this->clore($acteurId, $ouvertId, $demande->id);
+
         $magasinId = $demande->storeId;
 
         // Après le commit de la transaction du moteur seulement : un échec ultérieur ne laisse ni événement ni message fantôme.
-        DB::afterCommit(function () use ($shiftId, $magasinId, $candidatId, $perdants, $ouvert): void {
+        DB::afterCommit(function () use ($shiftId, $magasinId, $candidatId): void {
             Event::dispatch(new ShiftOuvertClos($shiftId, $magasinId, $candidatId));
-            Ouverts::notifier($perdants, 'shift_claim.notif_filled', $ouvert);
         });
+    }
+
+    /**
+     * Refuse les autres candidatures en attente du même ouvert, par le service de clôture du noyau (jamais par écriture
+     * directe). Le hook tourne dans la transaction du moteur, après le passage de la candidature à `approuvee` et de l'ouvert à
+     * `pourvu` : si le noyau refuse la clôture (l'approbateur ne peut pas refuser l'une de ces demandes, par exemple parce qu'il en est
+     * lui-même l'auteur), on lève une erreur de validation et le moteur annule TOUT, approbation comprise. Aucun état
+     * intermédiaire : soit shift attribué ET perdantes refusées, soit rien. Le noyau vérifie les droits sur toutes les demandes
+     * avant d'en refuser une, donc un refus ne laisse pas de clôture partielle ; la transaction couvre aussi les pannes
+     * imprévues. Une candidature décidée entre-temps est ignorée par le noyau.
+     */
+    private function clore(int $acteurId, int $ouvertId, int $demandeRetenueId): void
+    {
+        try {
+            app(ClotureDemandes::class)->clore(
+                $acteurId,
+                self::TYPE_ID,
+                'ouvert',
+                $ouvertId,
+                $demandeRetenueId,
+                __('shift_claim.auto_refusal'),
+            );
+        } catch (ClotureRefusee $e) {
+            throw $this->refus($e->nonAutorise ? 'shift_claim.error_close_forbidden' : 'shift_claim.error_close_failed');
+        }
     }
 
     private function creer(int $acteurId, object $ouvert, int $candidatId): int
