@@ -1,0 +1,14 @@
+{
+    "slug": "shift-claim",
+    "nom": "Shifts ouverts",
+    "version": "0.1.0",
+    "noyau_min": "0.0.1",
+    "auteur": "Kintai",
+    "confiance": "officiel",
+    "classe": "Kintai\\Bundles\\ShiftClaim\\ShiftClaimBundle",
+    "autoload": {
+        "Kintai\\Bundles\\ShiftClaim\\": "src/"
+    },
+    "contrat": 1,
+    "contrat_revision": 4
+}
